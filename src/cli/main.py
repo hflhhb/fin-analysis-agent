@@ -1,5 +1,6 @@
-"""Command-line interface for Universal Agent."""
+"""Command-line interface for Universal Agent with streaming support."""
 
+import logging
 from typing import Optional
 
 import typer
@@ -12,10 +13,15 @@ from langgraph.store.memory import InMemoryStore
 
 from src.config import get_settings
 from src.agent import create_universal_agent, get_thread_id
+from src.utils import setup_logging
+
+# Setup logging
+setup_logging(level="INFO")
+logger = logging.getLogger(__name__)
 
 app = typer.Typer(
     name="universal-agent",
-    help="通用智能体 - 基于 Deep Agents，支持动态技能加载",
+    help="通用智能体 - 基于 Deep Agents，支持多智能体协作和动态技能加载",
 )
 console = Console()
 
@@ -26,9 +32,16 @@ def print_welcome():
         Panel.fit(
             "[bold blue]Universal Agent[/bold blue]\n"
             "通用智能体 - 基于 Deep Agents\n\n"
+            "支持多维度深度调研分析:\n"
+            "- 财务报表分析\n"
+            "- 附注分析\n"
+            "- 企业图谱分析\n"
+            "- 管理层讨论分析\n"
+            "- 产业链分析\n\n"
             "输入问题开始对话\n"
             "输入 'skills' 查看可用技能\n"
-            "输入 'quit' 或 'exit' 退出",
+            "输入 'subagents' 查看子智能体\n"
+            "输入 'quit' 退出",
             title="欢迎",
             border_style="blue",
         )
@@ -41,24 +54,122 @@ def print_help():
         Panel(
             "[bold]可用命令:[/bold]\n"
             "  skills             - 查看可用技能\n"
+            "  subagents          - 查看可用子智能体\n"
             "  help               - 显示帮助\n"
             "  quit / exit        - 退出程序\n\n"
-            "[bold]提示:[/bold]\n"
-            "  智能体会根据问题自动加载相关技能",
+            "[bold]示例问题:[/bold]\n"
+            "  分析平安银行的财务状况\n"
+            "  生成万科A的深度调研报告\n"
+            "  分析000001的产业链位置",
             title="帮助",
             border_style="green",
         )
     )
 
 
+def print_subagents():
+    """Print available subagents."""
+    from src.agent.subagents import get_all_subagents
+
+    table = Table(title="可用子智能体")
+    table.add_column("名称", style="cyan")
+    table.add_column("工具数", style="yellow")
+    table.add_column("描述", style="green")
+
+    for sub in get_all_subagents():
+        desc = sub["description"].split("。")[0][:50] + "..."
+        table.add_row(sub["name"], str(len(sub["tools"])), desc)
+
+    console.print(table)
+
+
+def stream_and_display(agent, message: str, thread_id: str):
+    """Stream agent response with real-time display."""
+    logger.info(f"Starting stream for thread: {thread_id}")
+    config = {"configurable": {"thread_id": thread_id}}
+
+    current_node = None
+    full_response = ""
+
+    try:
+        for chunk in agent.stream(
+            {"messages": [{"role": "user", "content": message}]},
+            config=config,
+            stream_mode=["messages", "updates"],
+            version="v2",
+        ):
+            chunk_type = chunk.get("type")
+            logger.debug(f"Received chunk type: {chunk_type}")
+
+            if chunk_type == "messages":
+                # Handle messages - data is a tuple (message_chunk, metadata)
+                data = chunk.get("data")
+                if isinstance(data, tuple) and len(data) >= 2:
+                    message_chunk, metadata = data[0], data[1]
+                    if hasattr(message_chunk, "content") and message_chunk.content:
+                        content = message_chunk.content
+                        print(content, end="", flush=True)
+                        full_response += content
+                elif hasattr(data, "content"):
+                    # Data might be the message directly
+                    content = data.content
+                    print(content, end="", flush=True)
+                    full_response += content
+
+            elif chunk_type == "updates":
+                # Handle updates - data is a dict
+                data = chunk.get("data")
+                if isinstance(data, dict):
+                    for node_name, state in data.items():
+                        if node_name and node_name != current_node:
+                            current_node = node_name
+                            node_display = {
+                                "agent": "主智能体",
+                                "tools": "工具执行",
+                                "financial-statement": "财务报表分析",
+                                "notes-analysis": "附注分析",
+                                "knowledge-graph": "图谱分析",
+                                "management-discussion": "管理层讨论分析",
+                                "industry-chain": "产业链分析",
+                            }.get(node_name, node_name)
+                            console.print()  # New line
+                            console.print(f"[dim]► [{node_display}][/dim]", style="dim")
+                elif data is not None:
+                    # Handle other data formats (like Overwrite object)
+                    logger.debug(f"Update data type: {type(data).__name__}")
+
+        # Get final state
+        final_state = agent.get_state(config)
+        messages = final_state.values.get("messages", [])
+        if messages:
+            last_message = messages[-1]
+            # If we haven't displayed anything yet, show final message
+            if not full_response and hasattr(last_message, "content"):
+                console.print(Panel(last_message.content, border_style="blue"))
+
+        logger.info("Stream completed successfully")
+
+    except KeyboardInterrupt:
+        console.print("\n[yellow]已中断[/yellow]")
+        logger.info("Stream interrupted by user")
+    except Exception as e:
+        console.print(f"\n[red]错误: {e}[/red]")
+        logger.exception(f"Stream error: {e}")
+
+
 @app.command()
 def interactive(
     user_id: str = typer.Option("cli-user", "--user", "-u", help="用户ID"),
     user_name: Optional[str] = typer.Option(None, "--name", "-n", help="用户名"),
+    debug: bool = typer.Option(False, "--debug", help="启用调试模式"),
 ):
     """
     启动交互式会话。
     """
+    if debug:
+        setup_logging(level="DEBUG")
+        logger.debug("Debug mode enabled")
+
     print_welcome()
 
     # Create shared checkpointer and store
@@ -66,15 +177,21 @@ def interactive(
     store = InMemoryStore()
     thread_id = get_thread_id(user_id)
 
-    # Create agent
-    agent = create_universal_agent(
-        user_id=user_id,
-        user_name=user_name,
-        checkpointer=checkpointer,
-        store=store,
-    )
+    logger.info(f"Starting interactive session for user: {user_id}")
 
-    config = {"configurable": {"thread_id": thread_id}}
+    # Create agent (skills disabled by default due to SkillsMiddleware issue)
+    try:
+        agent = create_universal_agent(
+            user_id=user_id,
+            user_name=user_name,
+            checkpointer=checkpointer,
+            store=store,
+            enable_skills=False,  # Skills disabled
+        )
+    except Exception as e:
+        console.print(f"[red]创建智能体失败: {e}[/red]")
+        logger.exception("Failed to create agent")
+        raise typer.Exit(1)
 
     while True:
         try:
@@ -85,6 +202,7 @@ def interactive(
 
             if user_input.lower() in ["quit", "exit", "q"]:
                 console.print("[yellow]再见！[/yellow]")
+                logger.info("User exited interactive session")
                 break
 
             if user_input.lower() == "help":
@@ -92,7 +210,6 @@ def interactive(
                 continue
 
             if user_input.lower() == "skills":
-                # List skills
                 from pathlib import Path
                 skills_dir = Path("./skills")
                 if skills_dir.exists():
@@ -106,46 +223,37 @@ def interactive(
                             console.print(f"  - {skill}")
                     else:
                         console.print("[yellow]没有找到技能[/yellow]")
-                else:
-                    console.print("[yellow]技能目录不存在[/yellow]")
                 continue
 
-            # Process with agent
-            console.print("[dim]思考中...[/dim]")
+            if user_input.lower() == "subagents":
+                print_subagents()
+                continue
 
-            result = agent.invoke(
-                {"messages": [{"role": "user", "content": user_input}]},
-                config=config,
-            )
-
-            # Extract and display response
-            messages = result.get("messages", [])
-            if messages:
-                last_message = messages[-1]
-                console.print(f"\n[bold blue]Assistant[/bold blue]")
-                if hasattr(last_message, "content"):
-                    console.print(Panel(last_message.content, border_style="blue"))
-                else:
-                    console.print(Panel(str(last_message), border_style="blue"))
+            # Process with streaming
+            console.print(f"\n[bold blue]Assistant[/bold blue]")
+            stream_and_display(agent, user_input, thread_id)
 
         except KeyboardInterrupt:
             console.print("\n[yellow]已中断，输入 'quit' 退出[/yellow]")
             continue
         except Exception as e:
             console.print(f"[red]错误: {e}[/red]")
-            import traceback
-            traceback.print_exc()
+            logger.exception(f"Error in interactive loop: {e}")
 
 
 @app.command()
-def ask(
-    question: str = typer.Argument(..., help="问题或请求"),
+def analyze(
+    company_code: str = typer.Argument(..., help="上市公司代码"),
     user_id: str = typer.Option("cli-user", "--user", "-u", help="用户ID"),
+    dimensions: Optional[str] = typer.Option(
+        None, "--dims", "-d",
+        help="分析维度，逗号分隔，如: financial,notes,graph,management,industry"
+    ),
 ):
     """
-    向智能体提问。
+    分析指定上市公司。
     """
-    console.print(f"[bold]问题: {question}[/bold]")
+    console.print(f"[bold]分析公司: {company_code}[/bold]")
 
     checkpointer = InMemorySaver()
     store = InMemoryStore()
@@ -157,28 +265,28 @@ def ask(
         store=store,
     )
 
-    config = {"configurable": {"thread_id": thread_id}}
+    # Build analysis request
+    if dimensions:
+        dim_map = {
+            "financial": "财务报表",
+            "notes": "附注",
+            "graph": "企业图谱",
+            "management": "管理层讨论",
+            "industry": "产业链",
+        }
+        dim_names = [dim_map.get(d, d) for d in dimensions.split(",")]
+        request = f"请对上市公司 {company_code} 进行以下维度的分析：{', '.join(dim_names)}"
+    else:
+        request = f"请对上市公司 {company_code} 进行深度调研分析。请调用所有相关子智能体进行分析。"
 
-    with console.status("[bold green]思考中...[/bold green]"):
-        result = agent.invoke(
-            {"messages": [{"role": "user", "content": question}]},
-            config=config,
-        )
-
-    messages = result.get("messages", [])
-    if messages:
-        last_message = messages[-1]
-        if hasattr(last_message, "content"):
-            console.print(Panel(last_message.content, title="回答", border_style="green"))
-        else:
-            console.print(Panel(str(last_message), title="回答", border_style="green"))
+    # Stream response
+    console.print(f"\n[bold blue]Assistant[/bold blue]")
+    stream_and_display(agent, request, thread_id)
 
 
 @app.command()
 def skills():
-    """
-    列出所有可用技能。
-    """
+    """列出所有可用技能。"""
     from pathlib import Path
 
     skills_dir = Path("./skills")
@@ -186,10 +294,9 @@ def skills():
         console.print("[yellow]技能目录不存在[/yellow]")
         return
 
-    skills = []
+    skills_list = []
     for skill_path in skills_dir.iterdir():
         if skill_path.is_dir() and (skill_path / "SKILL.md").exists():
-            # Parse frontmatter for description
             content = (skill_path / "SKILL.md").read_text(encoding="utf-8")
             description = ""
             if content.startswith("---"):
@@ -200,9 +307,9 @@ def skills():
                         if line.startswith("description:"):
                             description = line.split(":", 1)[1].strip()
                             break
-            skills.append((skill_path.name, description))
+            skills_list.append((skill_path.name, description))
 
-    if not skills:
+    if not skills_list:
         console.print("[yellow]没有找到可用的技能[/yellow]")
         return
 
@@ -210,10 +317,16 @@ def skills():
     table.add_column("技能名称", style="cyan")
     table.add_column("描述", style="green")
 
-    for name, desc in skills:
+    for name, desc in skills_list:
         table.add_row(name, desc or "无描述")
 
     console.print(table)
+
+
+@app.command()
+def subagents():
+    """列出所有可用子智能体。"""
+    print_subagents()
 
 
 @app.command()
@@ -222,12 +335,11 @@ def serve(
     port: int = typer.Option(8000, "--port", "-p", help="服务端口"),
     reload: bool = typer.Option(False, "--reload", help="开发模式热重载"),
 ):
-    """
-    启动API服务。
-    """
+    """启动API服务。"""
     import uvicorn
 
     console.print(f"[bold green]启动API服务: http://{host}:{port}[/bold green]")
+    logger.info(f"Starting API server on {host}:{port}")
     uvicorn.run("src.api.main:app", host=host, port=port, reload=reload)
 
 

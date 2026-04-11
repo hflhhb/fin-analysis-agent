@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     reports_dir: str = "./reports"
     temp_dir: str = "./temp"
 
+    # Skills Configuration
+    enable_skills: bool = False  # Default to False
+
     # API Configuration
     api_host: str = "0.0.0.0"
     api_port: int = 8000
