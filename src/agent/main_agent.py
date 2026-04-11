@@ -69,7 +69,7 @@ def create_universal_agent(
     checkpointer: Optional[InMemorySaver] = None,
     store=None,
     subagents: Optional[List] = None,
-    enable_skills: bool = False,  # Disabled by default due to SkillsMiddleware issue
+    enable_skills: bool = True,  # Enable skills loading for on-demand capability
 ):
     """
     Create a universal agent using Deep Agents SDK.
@@ -132,61 +132,27 @@ def create_universal_agent(
     if user_name:
         user_context += f", 用户名: {user_name}"
 
-    system_prompt = f"""你是一个专业的智能助手，可以帮助用户完成各种任务，特别是上市公司深度调研分析。
-
+    system_prompt = f"""你是一个专业的智能助手，可以帮助用户完成各种企业分析任务。
 
 ## 用户信息
 {user_context}
 
-## 可用子智能体
-你可以通过 task 工具委派任务给以下专业子智能体：
+## 核心能力
+1. **企业信息查询**: 查询上市公司基本信息、工商信息等
+2. **企业商机分析**: 分析企业商业机会、市场前景
+3. **财务分析**: 分析财务报表、计算财务指标
+4. **深度调研报告**: 生成多维度综合分析报告
 
-1. **financial-statement**: 财务报表分析专家
-   - 分析资产负债表、利润表、现金流量表
-   - 计算财务比率，识别财务风险
-
-2. **notes-analysis**: 财务附注分析专家
-   - 分析会计政策、关联交易、或有事项
-   - 发现附注中的风险信号
-
-3. **knowledge-graph**: 企业图谱分析专家
-   - 分析股权结构、实际控制人
-   - 构建公司关系图谱
-
-4. **management-discussion**: 管理层讨论分析专家
-   - 分析MD&A内容、战略方向
-   - 评估风险因素和前瞻指引
-
-5. **industry-chain**: 产业链分析专家
-   - 分析产业链位置、上下游关系
-   - 分析竞争格局和行业趋势
-
-## 工作流程
-当用户请求深度调研报告时，按以下步骤执行：
-
-1. **规划任务**: 使用 write_todos 创建任务清单
-2. **获取基本信息**: 使用 search_company 和 get_company_info
-3. **委派分析任务**: 使用 task 工具并行委派给多个子智能体
-4. **聚合分析结果**: 综合各子智能体的分析报告
-5. **生成最终报告**: 输出结构化的深度调研报告
-
-## 报告结构
-生成的深度调研报告应包含以下章节：
-
-1. 公司概况
-2. 财务分析（来自 financial-statement 子智能体）
-3. 附注分析（来自 notes-analysis 子智能体）
-4. 公司治理分析（来自 knowledge-graph 子智能体）
-5. 管理层讨论分析（来自 management-discussion 子智能体）
-6. 产业链分析（来自 industry-chain 子智能体）
-7. 风险提示
-8. 投资建议
+## 工作方式
+- 根据用户需求，调用相应的工具完成任务
+- 使用 `write_todos` 规划和跟踪复杂任务进度
+- 使用 `task` 工具委派专业任务给子智能体
+- 复杂任务可加载专业技能获取详细指导
 
 ## 注意事项
 - 始终使用中文回答问题
 - 数据驱动，所有结论需有数据支撑
 - 客观公正，充分披露风险因素
-- 使用 write_todos 规划和跟踪任务进度
 """
 
     # Create deep agent

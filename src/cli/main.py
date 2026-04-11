@@ -33,15 +33,15 @@ def print_welcome():
         Panel.fit(
             "[bold blue]Universal Agent[/bold blue]\n"
             "通用智能体 - 基于 Deep Agents\n\n"
-            "支持多维度深度调研分析:\n"
-            "- 财务报表分析\n"
-            "- 附注分析\n"
-            "- 企业图谱分析\n"
-            "- 管理层讨论分析\n"
-            "- 产业链分析\n\n"
+            "核心能力:\n"
+            "- 企业信息查询\n"
+            "- 企业商机分析\n"
+            "- 财务分析\n"
+            "- 深度调研报告\n\n"
             "输入问题开始对话\n"
             "输入 'skills' 查看可用技能\n"
             "输入 'subagents' 查看子智能体\n"
+            "输入 'clear' 清除会话历史\n"
             "输入 'quit' 退出",
             title="欢迎",
             border_style="blue",
@@ -60,6 +60,7 @@ def print_help():
             "  help               - 显示帮助\n"
             "  quit / exit        - 退出程序\n\n"
             "[bold]示例问题:[/bold]\n"
+            "  查询平安银行的基本信息\n"
             "  分析平安银行的财务状况\n"
             "  生成万科A的深度调研报告\n"
             "  分析000001的产业链位置",
@@ -199,14 +200,13 @@ def interactive(
 
     logger.info(f"Starting interactive session for user: {user_id}")
 
-    # Create agent (skills disabled by default due to SkillsMiddleware issue)
+    # Create agent with skills enabled
     try:
         agent = create_universal_agent(
             user_id=user_id,
             user_name=user_name,
             checkpointer=checkpointer,
             store=store,
-            enable_skills=False,  # Skills disabled
         )
     except Exception as e:
         console.print(f"[red]创建智能体失败: {e}[/red]")
