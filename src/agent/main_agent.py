@@ -1,121 +1,104 @@
-"""Main financial analysis agent using Deep Agents framework."""
+"""Main agent using Deep Agents SDK with dynamic skill loading."""
 
-from typing import Optional
+from typing import Optional, List
 
 from langchain_openai import ChatOpenAI
-from langgraph.checkpoint.memory import MemorySaver
-from langgraph.store.memory import InMemoryStore
+from langgraph.checkpoint.memory import InMemorySaver
+from pydantic import SecretStr
 
 from src.config import get_settings
-from src.agent.subagents import get_all_subagents
-from src.tools import get_all_tools
 
 
-def create_fin_analysis_agent(
+def create_universal_agent(
     user_id: str,
     user_name: Optional[str] = None,
-    checkpointer: Optional[MemorySaver] = None,
-    store: Optional[InMemoryStore] = None,
+    tools: Optional[List] = None,
+    skills_dirs: Optional[List[str]] = None,
+    checkpointer: Optional[InMemorySaver] = None,
+    store=None,
 ):
     """
-    Create the main financial analysis agent.
+    Create a universal agent using Deep Agents SDK.
+
+    This agent can handle various tasks by loading appropriate skills
+    based on user questions.
 
     Args:
         user_id: Unique identifier for the user
         user_name: Optional display name for the user
+        tools: Optional list of additional tools
+        skills_dirs: Optional list of skill directories
         checkpointer: Optional checkpointer for state persistence
-        store: Optional store for cross-session memory
+        store: Optional store for long-term memory
 
     Returns:
-        Compiled LangGraph agent
+        Compiled Deep Agent
     """
+    from deepagents import create_deep_agent
+    from deepagents.backends import FilesystemBackend
+
     settings = get_settings()
 
     # Initialize LLM with Zhipu GLM-5 (OpenAI compatible)
-    llm = ChatOpenAI(
+    model = ChatOpenAI(
         model=settings.zhipu_model,
-        api_key=settings.zhipu_api_key,
+        api_key=SecretStr(settings.zhipu_api_key),
         base_url=settings.zhipu_api_base,
     )
 
-    # Get all tools and subagents
-    tools = get_all_tools()
-    subagents = get_all_subagents(llm)
+    # Default skills directory
+    if skills_dirs is None:
+        skills_dirs = ["./skills/"]
 
     # Build system prompt with user context
     user_context = f"用户ID: {user_id}"
     if user_name:
         user_context += f", 用户名: {user_name}"
 
-    system_prompt = f"""你是一个专业的上市公司深度调研分析智能体。
+    system_prompt = f"""你是一个智能助手，可以帮助用户完成各种任务。
 
 ## 用户信息
 {user_context}
 
-## 核心职责
-你负责协调多个专业子智能体，从多个维度对上市公司进行深度分析：
+## 工作方式
+1. 根据用户的问题，判断是否需要加载特定技能
+2. 使用 load_skill 工具加载相关技能（如果可用）
+3. 根据技能指导完成任务
+4. 如果没有合适的技能，使用通用知识回答
 
-1. **财务报表分析**: 分析资产负债表、利润表、现金流量表，识别财务风险和机会
-2. **附注分析**: 深入解读财务报表附注，发现隐藏的重要信息
-3. **图谱分析**: 构建企业关系图谱，分析股权结构、关联交易等
-4. **管理层讨论分析**: 分析MD&A章节，理解管理层观点和战略方向
-5. **产业链分析**: 分析公司在产业链中的位置，上下游关系
+## 核心能力
+- 回答问题和提供建议
+- 信息分析和整理
+- 文档编写和总结
+- 数据处理和计算
+- 代码辅助
 
-## 工作流程
-1. 首先使用 write_todos 规划分析任务
-2. 使用 task 工具委派给专业子智能体
-3. 综合各子智能体的分析结果
-4. 生成最终的深度调研报告
-
-## 输出要求
-- 分析客观、数据驱动
-- 识别风险点和机会点
-- 提供可操作的投资建议
+请根据用户的具体需求，灵活运用你的能力来帮助用户。
+始终使用中文回答问题，除非用户明确要求使用其他语言。
 """
 
-    # Create agent with Deep Agents framework
-    # Note: This is a placeholder - actual implementation depends on
-    # whether deepagents package is available or we implement from scratch
-    try:
-        from deepagents import create_deep_agent
-        from deepagents.backends import CompositeBackend, StateBackend, StoreBackend
-
-        # Create hybrid backend for persistence
-        def backend_factory(runtime_config):
-            return CompositeBackend(
-                default=StateBackend(runtime_config),
-                routes={
-                    "/reports/": StoreBackend(runtime_config),
-                },
-            )
-
-        agent = create_deep_agent(
-            name="fin-analysis-agent",
-            model=llm,
-            tools=tools,
-            system_prompt=system_prompt,
-            subagents=subagents,
-            backend=backend_factory,
-            checkpointer=checkpointer or MemorySaver(),
-            store=store or InMemoryStore(),
-        )
-    except ImportError:
-        # Fallback: implement using LangGraph directly
-        from langgraph.prebuilt import create_react_agent
-
-        agent = create_react_agent(
-            model=llm,
-            tools=tools,
-            state_modifier=system_prompt,
-            checkpointer=checkpointer or MemorySaver(),
-        )
+    # Create deep agent with skills and backend
+    agent = create_deep_agent(
+        model=model,
+        tools=tools or [],
+        system_prompt=system_prompt,
+        skills=skills_dirs,
+        backend=FilesystemBackend(root_dir="./"),
+        checkpointer=checkpointer,
+        store=store,
+    )
 
     return agent
 
 
+# Alias for backward compatibility
+create_agent = create_universal_agent
+create_fin_analysis_agent = create_universal_agent
+
+
 def get_thread_id(user_id: str, session_id: Optional[str] = None) -> str:
     """
-    Generate thread_id for user session.
+    Generate thread ID for session management.
 
     Args:
         user_id: User identifier

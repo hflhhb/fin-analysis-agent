@@ -1,39 +1,25 @@
-"""Tools module."""
+"""Tools module.
+
+Note: Deep Agents has built-in skill loading via SkillsMiddleware.
+Custom tools can be added here as needed.
+"""
 
 from typing import List
-from langchain_core.tools import BaseTool
-
-from .data_fetchers import (
-    get_company_info,
-    get_financial_data,
-    get_report_list,
-    search_company,
-)
-from .report_generators import (
-    generate_report,
-    save_report_to_file,
-    export_to_pdf,
-)
 
 
-def get_all_tools() -> List[BaseTool]:
+def get_all_tools() -> List:
     """
-    Get all available tools for the agent.
+    Get all available custom tools for the agent.
+
+    Deep Agents already provides built-in tools:
+    - write_todos: Task planning
+    - ls, read_file, write_file, edit_file, glob, grep: File operations
+    - task: Subagent delegation
 
     Returns:
-        List of tool instances
+        List of custom tool instances
     """
-    return [
-        # Data fetchers
-        get_company_info,
-        get_financial_data,
-        get_report_list,
-        search_company,
-        # Report generators
-        generate_report,
-        save_report_to_file,
-        export_to_pdf,
-    ]
+    return []
 
 
 __all__ = ["get_all_tools"]

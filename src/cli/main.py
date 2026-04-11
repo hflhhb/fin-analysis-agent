@@ -1,7 +1,5 @@
-"""Command-line interface for Fin Analysis Agent."""
+"""Command-line interface for Universal Agent."""
 
-import asyncio
-import sys
 from typing import Optional
 
 import typer
@@ -9,13 +7,15 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.table import Table
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.memory import InMemoryStore
 
 from src.config import get_settings
-from src.agent import create_fin_analysis_agent, get_thread_id
+from src.agent import create_universal_agent, get_thread_id
 
 app = typer.Typer(
-    name="fin-analysis-agent",
-    help="上市公司深度调研分析智能体",
+    name="universal-agent",
+    help="通用智能体 - 基于 Deep Agents，支持动态技能加载",
 )
 console = Console()
 
@@ -24,9 +24,10 @@ def print_welcome():
     """Print welcome message."""
     console.print(
         Panel.fit(
-            "[bold blue]Fin Analysis Agent[/bold blue]\n"
-            "上市公司深度调研分析智能体\n\n"
-            "输入公司代码或名称开始分析\n"
+            "[bold blue]Universal Agent[/bold blue]\n"
+            "通用智能体 - 基于 Deep Agents\n\n"
+            "输入问题开始对话\n"
+            "输入 'skills' 查看可用技能\n"
             "输入 'quit' 或 'exit' 退出",
             title="欢迎",
             border_style="blue",
@@ -39,10 +40,11 @@ def print_help():
     console.print(
         Panel(
             "[bold]可用命令:[/bold]\n"
-            "  analyze <公司代码>  - 分析指定公司\n"
-            "  search <关键词>     - 搜索公司\n"
+            "  skills             - 查看可用技能\n"
             "  help               - 显示帮助\n"
-            "  quit / exit        - 退出程序",
+            "  quit / exit        - 退出程序\n\n"
+            "[bold]提示:[/bold]\n"
+            "  智能体会根据问题自动加载相关技能",
             title="帮助",
             border_style="green",
         )
@@ -55,12 +57,23 @@ def interactive(
     user_name: Optional[str] = typer.Option(None, "--name", "-n", help="用户名"),
 ):
     """
-    启动交互式分析会话。
+    启动交互式会话。
     """
     print_welcome()
 
+    # Create shared checkpointer and store
+    checkpointer = InMemorySaver()
+    store = InMemoryStore()
     thread_id = get_thread_id(user_id)
-    agent = create_fin_analysis_agent(user_id=user_id, user_name=user_name)
+
+    # Create agent
+    agent = create_universal_agent(
+        user_id=user_id,
+        user_name=user_name,
+        checkpointer=checkpointer,
+        store=store,
+    )
+
     config = {"configurable": {"thread_id": thread_id}}
 
     while True:
@@ -78,8 +91,27 @@ def interactive(
                 print_help()
                 continue
 
+            if user_input.lower() == "skills":
+                # List skills
+                from pathlib import Path
+                skills_dir = Path("./skills")
+                if skills_dir.exists():
+                    skills = [
+                        p.name for p in skills_dir.iterdir()
+                        if p.is_dir() and (p / "SKILL.md").exists()
+                    ]
+                    if skills:
+                        console.print(f"\n[bold blue]可用技能:[/bold blue]")
+                        for skill in skills:
+                            console.print(f"  - {skill}")
+                    else:
+                        console.print("[yellow]没有找到技能[/yellow]")
+                else:
+                    console.print("[yellow]技能目录不存在[/yellow]")
+                continue
+
             # Process with agent
-            console.print("[dim]正在分析...[/dim]")
+            console.print("[dim]思考中...[/dim]")
 
             result = agent.invoke(
                 {"messages": [{"role": "user", "content": user_input}]},
@@ -87,57 +119,101 @@ def interactive(
             )
 
             # Extract and display response
-            last_message = result.get("messages", [])[-1] if result.get("messages") else None
-            if last_message:
+            messages = result.get("messages", [])
+            if messages:
+                last_message = messages[-1]
                 console.print(f"\n[bold blue]Assistant[/bold blue]")
-                console.print(Panel(last_message.content, border_style="blue"))
+                if hasattr(last_message, "content"):
+                    console.print(Panel(last_message.content, border_style="blue"))
+                else:
+                    console.print(Panel(str(last_message), border_style="blue"))
 
         except KeyboardInterrupt:
             console.print("\n[yellow]已中断，输入 'quit' 退出[/yellow]")
             continue
         except Exception as e:
             console.print(f"[red]错误: {e}[/red]")
+            import traceback
+            traceback.print_exc()
 
 
 @app.command()
-def analyze(
-    company_code: str = typer.Argument(..., help="上市公司代码"),
+def ask(
+    question: str = typer.Argument(..., help="问题或请求"),
     user_id: str = typer.Option("cli-user", "--user", "-u", help="用户ID"),
-    analysis_type: str = typer.Option("深度调研报告", "--type", "-t", help="分析类型"),
 ):
     """
-    分析指定上市公司。
+    向智能体提问。
     """
-    console.print(f"[bold]正在分析公司: {company_code}[/bold]")
-    console.print(f"[dim]分析类型: {analysis_type}[/dim]")
+    console.print(f"[bold]问题: {question}[/bold]")
 
+    checkpointer = InMemorySaver()
+    store = InMemoryStore()
     thread_id = get_thread_id(user_id)
-    agent = create_fin_analysis_agent(user_id=user_id)
+
+    agent = create_universal_agent(
+        user_id=user_id,
+        checkpointer=checkpointer,
+        store=store,
+    )
+
     config = {"configurable": {"thread_id": thread_id}}
 
-    input_message = f"请对上市公司 {company_code} 进行{analysis_type}"
-
-    with console.status("[bold green]分析中...[/bold green]"):
+    with console.status("[bold green]思考中...[/bold green]"):
         result = agent.invoke(
-            {"messages": [{"role": "user", "content": input_message}]},
+            {"messages": [{"role": "user", "content": question}]},
             config=config,
         )
 
-    last_message = result.get("messages", [])[-1] if result.get("messages") else None
-    if last_message:
-        console.print(Panel(last_message.content, title="分析结果", border_style="green"))
+    messages = result.get("messages", [])
+    if messages:
+        last_message = messages[-1]
+        if hasattr(last_message, "content"):
+            console.print(Panel(last_message.content, title="回答", border_style="green"))
+        else:
+            console.print(Panel(str(last_message), title="回答", border_style="green"))
 
 
 @app.command()
-def search(
-    query: str = typer.Argument(..., help="搜索关键词"),
-):
+def skills():
     """
-    搜索上市公司。
+    列出所有可用技能。
     """
-    console.print(f"[bold]搜索: {query}[/bold]")
-    # TODO: 实现实际的搜索逻辑
-    console.print("[dim]搜索功能待实现[/dim]")
+    from pathlib import Path
+
+    skills_dir = Path("./skills")
+    if not skills_dir.exists():
+        console.print("[yellow]技能目录不存在[/yellow]")
+        return
+
+    skills = []
+    for skill_path in skills_dir.iterdir():
+        if skill_path.is_dir() and (skill_path / "SKILL.md").exists():
+            # Parse frontmatter for description
+            content = (skill_path / "SKILL.md").read_text(encoding="utf-8")
+            description = ""
+            if content.startswith("---"):
+                parts = content.split("---", 2)
+                if len(parts) >= 3:
+                    frontmatter = parts[1].strip()
+                    for line in frontmatter.split("\n"):
+                        if line.startswith("description:"):
+                            description = line.split(":", 1)[1].strip()
+                            break
+            skills.append((skill_path.name, description))
+
+    if not skills:
+        console.print("[yellow]没有找到可用的技能[/yellow]")
+        return
+
+    table = Table(title="可用技能")
+    table.add_column("技能名称", style="cyan")
+    table.add_column("描述", style="green")
+
+    for name, desc in skills:
+        table.add_row(name, desc or "无描述")
+
+    console.print(table)
 
 
 @app.command()

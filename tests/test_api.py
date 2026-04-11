@@ -22,6 +22,15 @@ def test_health():
     assert response.json()["status"] == "healthy"
 
 
+def test_list_skills():
+    """Test skills listing endpoint."""
+    response = client.get("/api/v1/skills")
+    assert response.status_code == 200
+    data = response.json()
+    assert "skills" in data
+    assert isinstance(data["skills"], list)
+
+
 def test_chat():
     """Test chat endpoint."""
     response = client.post(
@@ -35,3 +44,5 @@ def test_chat():
     assert response.status_code == 200
     data = response.json()
     assert data["status"] in ["success", "error"]
+    assert "thread_id" in data
+    assert "response" in data

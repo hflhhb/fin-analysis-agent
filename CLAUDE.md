@@ -4,11 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-`fin-analysis-agent` is a Deep Agent system for deep research and analysis of listed company disclosure reports. It analyzes multiple dimensions: financial statements, notes, knowledge graphs, management discussions, and industry chain data.
+`fin-analysis-agent` (Universal Agent) is a general-purpose agent framework built on Deep Agents SDK with dynamic skill loading capabilities.
 
 ## Technology Stack
 
-- **Framework**: Deep Agents (built on LangChain/LangGraph)
+- **Framework**: Deep Agents SDK (`deepagents` package)
 - **LLM**: Zhipu GLM-5 (OpenAI-compatible API)
 - **API Framework**: FastAPI
 - **Package Manager**: uv
@@ -20,10 +20,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 uv sync
 
 # Run development server
-uv run uvicorn src.api.main:app --reload
+uv run universal-agent serve --reload
 
-# Run CLI
-uv run python -m src.cli
+# Run interactive CLI
+uv run universal-agent interactive
+
+# List available skills
+uv run universal-agent skills
 
 # Run tests
 uv run pytest
@@ -37,47 +40,52 @@ uv run ruff format .
 
 ```
 src/
-├── agent/              # Deep Agent implementation
-│   ├── main_agent.py   # Main orchestrator agent
-│   └── subagents/      # Specialized subagents
-├── tools/              # Custom tools for data fetching and analysis
-├── api/                # FastAPI routes and schemas
+├── agent/
+│   └── main_agent.py   # create_universal_agent using Deep Agents SDK
+├── tools/              # Custom tools (optional)
+├── api/                # FastAPI routes
 ├── config/             # Configuration management
 └── cli/                # Command-line interface
 ```
 
 ## Key Design Decisions
 
-1. **Deep Agents Framework**: Uses `create_deep_agent()` with middleware stack:
-   - TodoListMiddleware: Task planning
-   - SubAgentMiddleware: Delegation to specialized agents
-   - MemoryMiddleware: Cross-session persistence
+1. **Deep Agents SDK**: Uses `create_deep_agent` from `deepagents` package
+2. **Model**: ChatOpenAI with Zhipu GLM-5 (OpenAI-compatible)
+3. **Skills**: Loaded automatically from `./skills/` directory via SkillsMiddleware
+4. **Persistence**: InMemorySaver checkpointer with thread_id for session management
 
-2. **Subagents**: Five specialized agents for different analysis dimensions:
-   - `financial-statement`: Balance sheet, income statement, cash flow analysis
-   - `notes-analysis`: Footnotes and detailed disclosures
-   - `knowledge-graph`: Entity relationships and connections
-   - `management-discussion`: MD&A section analysis
-   - `industry-chain`: Supply chain and industry positioning
+## Deep Agents Built-in Tools
 
-3. **Persistence Strategy**: Hybrid using CompositeBackend:
-   - `/reports/`: Persistent storage (StoreBackend)
-   - `/temp/`: Ephemeral workspace (StateBackend)
+- `write_todos`: Task planning and tracking
+- `ls`, `read_file`, `write_file`, `edit_file`, `glob`, `grep`: File operations
+- `task`: Subagent delegation for context isolation
 
-4. **User Context**: Thread-based isolation with `thread_id = f"{user_id}-{session_id}"`
+## Skill Format
 
-## Configuration
+```markdown
+---
+name: skill-name
+description: Brief description for agent to decide when to use
+---
 
-Environment variables in `.env`:
-```
-ZHIPU_API_KEY=your_api_key
-ZHIPU_API_BASE=https://open.bigmodel.cn/api/paas/v4/
-DATABASE_URL=postgresql://...
+# Skill Content
+...
 ```
 
-## LangChain/LangGraph Notes
+## Creating Custom Tools
 
-- This project uses Deep Agents which is built on LangGraph
-- Always use `thread_id` in config for state persistence
-- Subagents are stateless - provide complete instructions in single call
-- Use LangChain tools with `@tool` decorator for custom functionality
+```python
+from langchain_core.tools import tool
+
+@tool
+def my_custom_tool(param: str) -> str:
+    """Tool description."""
+    return f"Result: {param}"
+```
+
+## Deep Agents Documentation
+
+- Overview: https://docs.langchain.com/oss/python/deepagents/overview/
+- Quickstart: https://docs.langchain.com/oss/python/deepagents/quickstart/
+- Customization: https://docs.langchain.com/oss/python/deepagents/customization/

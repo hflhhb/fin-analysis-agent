@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     )
 
     # LLM Configuration
-    zhipu_api_key: str = ""
+    zhipu_api_key: str = "95949e063cf8"
     zhipu_api_base: str = "https://open.bigmodel.cn/api/paas/v4/"
     zhipu_model: str = "glm-5"
 

@@ -3,35 +3,22 @@
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.memory import InMemoryStore
 
 from src.config import get_settings
-from src.agent import create_fin_analysis_agent, get_thread_id
+from src.agent import create_universal_agent, get_thread_id
+
+
+# Global instances for persistence
+_checkpointer: Optional[InMemorySaver] = None
+_store: Optional[InMemoryStore] = None
 
 
 # Request/Response Models
-class AnalysisRequest(BaseModel):
-    """Analysis request model."""
-
-    company_code: str
-    user_id: str
-    user_name: Optional[str] = None
-    session_id: Optional[str] = None
-    analysis_type: str = "深度调研报告"
-    message: str = "请对该公司进行深度调研分析"
-
-
-class AnalysisResponse(BaseModel):
-    """Analysis response model."""
-
-    status: str
-    thread_id: str
-    result: Optional[str] = None
-    error: Optional[str] = None
-
-
 class ChatRequest(BaseModel):
     """Chat request model for interactive conversation."""
 
@@ -49,26 +36,37 @@ class ChatResponse(BaseModel):
     response: str
 
 
+class SkillListResponse(BaseModel):
+    """Skill list response model."""
+
+    skills: list[str]
+
+
 # Lifespan context manager
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan events."""
+    global _checkpointer, _store
+
     # Startup
     settings = get_settings()
-    print(f"Starting Fin Analysis Agent API...")
+    _checkpointer = InMemorySaver()
+    _store = InMemoryStore()
+
+    print(f"Starting Universal Agent API...")
     print(f"LLM Model: {settings.zhipu_model}")
     print(f"API Base: {settings.zhipu_api_base}")
 
     yield
 
     # Shutdown
-    print("Shutting down Fin Analysis Agent API...")
+    print("Shutting down Universal Agent API...")
 
 
 # Create FastAPI app
 app = FastAPI(
-    title="Fin Analysis Agent API",
-    description="上市公司深度调研分析智能体 API",
+    title="Universal Agent API",
+    description="通用智能体 API，基于 Deep Agents 构建，支持动态技能加载",
     version="0.1.0",
     lifespan=lifespan,
 )
@@ -87,7 +85,7 @@ app.add_middleware(
 async def root():
     """Root endpoint."""
     return {
-        "name": "Fin Analysis Agent API",
+        "name": "Universal Agent API",
         "version": "0.1.0",
         "status": "running",
     }
@@ -99,66 +97,46 @@ async def health_check():
     return {"status": "healthy"}
 
 
-@app.post("/api/v1/analyze", response_model=AnalysisResponse)
-async def analyze_company(request: AnalysisRequest):
+@app.get("/api/v1/skills", response_model=SkillListResponse)
+async def list_skills():
     """
-    Analyze a listed company.
-
-    This endpoint triggers a comprehensive analysis of the specified company.
+    List all available skills from the skills directory.
     """
-    try:
-        # Create thread ID for user session
-        thread_id = get_thread_id(request.user_id, request.session_id)
+    from pathlib import Path
 
-        # Create agent instance
-        agent = create_fin_analysis_agent(
-            user_id=request.user_id,
-            user_name=request.user_name,
-        )
+    skills_dir = Path("./skills")
+    if not skills_dir.exists():
+        return SkillListResponse(skills=[])
 
-        # Prepare input message
-        input_message = f"请对上市公司 {request.company_code} 进行{request.analysis_type}。{request.message}"
+    skills = []
+    for skill_path in skills_dir.iterdir():
+        if skill_path.is_dir() and (skill_path / "SKILL.md").exists():
+            skills.append(skill_path.name)
 
-        # Run agent
-        config = {"configurable": {"thread_id": thread_id}}
-        result = agent.invoke(
-            {"messages": [{"role": "user", "content": input_message}]},
-            config=config,
-        )
-
-        # Extract response
-        last_message = result.get("messages", [])[-1] if result.get("messages") else None
-        response_content = last_message.content if last_message else None
-
-        return AnalysisResponse(
-            status="success",
-            thread_id=thread_id,
-            result=response_content,
-        )
-
-    except Exception as e:
-        return AnalysisResponse(
-            status="error",
-            thread_id=get_thread_id(request.user_id, request.session_id),
-            error=str(e),
-        )
+    return SkillListResponse(skills=skills)
 
 
 @app.post("/api/v1/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest):
     """
-    Interactive chat with the analysis agent.
+    Interactive chat with the agent.
 
-    Use this endpoint for multi-turn conversations about company analysis.
+    The agent can:
+    - Answer general questions
+    - Load skills dynamically based on your needs
+    - Perform various tasks based on loaded skills
+    - Plan and track multi-step tasks
     """
     try:
         # Create/get thread ID
         thread_id = get_thread_id(request.user_id, request.session_id)
 
         # Create agent instance
-        agent = create_fin_analysis_agent(
+        agent = create_universal_agent(
             user_id=request.user_id,
             user_name=request.user_name,
+            checkpointer=_checkpointer,
+            store=_store,
         )
 
         # Run agent with the message
@@ -169,8 +147,16 @@ async def chat(request: ChatRequest):
         )
 
         # Extract response
-        last_message = result.get("messages", [])[-1] if result.get("messages") else None
-        response_content = last_message.content if last_message else "无法获取响应"
+        messages = result.get("messages", [])
+        last_message = messages[-1] if messages else None
+
+        if last_message:
+            if hasattr(last_message, "content"):
+                response_content = last_message.content
+            else:
+                response_content = str(last_message)
+        else:
+            response_content = "无法获取响应"
 
         return ChatResponse(
             status="success",
@@ -179,6 +165,8 @@ async def chat(request: ChatRequest):
         )
 
     except Exception as e:
+        import traceback
+        traceback.print_exc()
         return ChatResponse(
             status="error",
             thread_id=get_thread_id(request.user_id, request.session_id),
