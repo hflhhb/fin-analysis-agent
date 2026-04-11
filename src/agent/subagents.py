@@ -9,10 +9,8 @@ Each subagent is specialized for a specific analysis dimension:
 """
 
 from typing import List, Dict, Any
-from langchain_openai import ChatOpenAI
-from pydantic import SecretStr
 
-from src.config import get_settings
+from src.utils.model import get_model
 from src.tools.data_tools import (
     get_financial_statement_tools,
     get_notes_tools,
@@ -20,16 +18,6 @@ from src.tools.data_tools import (
     get_management_tools,
     get_industry_tools,
 )
-
-
-def get_model():
-    """Get the configured LLM model."""
-    settings = get_settings()
-    return ChatOpenAI(
-        model=settings.zhipu_model,
-        api_key=SecretStr(settings.zhipu_api_key),
-        base_url=settings.zhipu_api_base,
-    )
 
 
 # ============================================================
@@ -224,6 +212,15 @@ def get_all_subagents() -> List[Dict[str, Any]]:
     ]
 
 
+# Cached subagent map for O(1) lookup
+_SUBAGENT_MAP = {s["name"]: s for s in get_all_subagents()}
+
+
+def get_subagent_by_name(name: str) -> Dict[str, Any]:
+    """根据名称获取子智能体配置"""
+    return _SUBAGENT_MAP.get(name)
+
+
 def get_financial_analysis_subagents() -> List[Dict[str, Any]]:
     """获取财务分析相关的子智能体（报表+附注）"""
     return [
@@ -238,15 +235,3 @@ def get_company_research_subagents() -> List[Dict[str, Any]]:
         KNOWLEDGE_GRAPH_SUBAGENT,
         MANAGEMENT_DISCUSSION_SUBAGENT,
     ]
-
-
-def get_subagent_by_name(name: str) -> Dict[str, Any]:
-    """根据名称获取子智能体配置"""
-    subagents = {
-        "financial-statement": FINANCIAL_STATEMENT_SUBAGENT,
-        "notes-analysis": NOTES_ANALYSIS_SUBAGENT,
-        "knowledge-graph": KNOWLEDGE_GRAPH_SUBAGENT,
-        "management-discussion": MANAGEMENT_DISCUSSION_SUBAGENT,
-        "industry-chain": INDUSTRY_CHAIN_SUBAGENT,
-    }
-    return subagents.get(name)

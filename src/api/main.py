@@ -13,8 +13,12 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
 
 from src.config import get_settings
-from src.agent import create_universal_agent, get_thread_id
+from src.agent import create_universal_agent, get_thread_id, stream_agent_response
 from src.utils import setup_logging
+from src.utils.constants import (
+    get_last_message_content,
+    build_analysis_request,
+)
 
 # Setup logging
 setup_logging(level="INFO")
@@ -189,8 +193,7 @@ async def chat(request: ChatRequest):
         )
 
         messages = result.get("messages", [])
-        last_message = messages[-1] if messages else None
-        response_content = last_message.content if (last_message and hasattr(last_message, "content")) else "无法获取响应"
+        response_content = get_last_message_content(messages, "无法获取响应")
 
         logger.info(f"Chat completed for thread: {thread_id}")
         return ChatResponse(status="success", thread_id=thread_id, response=response_content)
@@ -219,39 +222,8 @@ async def chat_stream(request: ChatRequest):
                 store=_store,
             )
 
-            config = {"configurable": {"thread_id": thread_id}}
-            current_node = None
-
-            for chunk in agent.stream(
-                {"messages": [{"role": "user", "content": request.message}]},
-                config=config,
-                stream_mode=["messages", "updates"],
-                version="v2",
-            ):
-                chunk_type = chunk.get("type")
-
-                if chunk_type == "messages":
-                    message_chunk, metadata = chunk["data"]
-                    if hasattr(message_chunk, "content") and message_chunk.content:
-                        data = {"type": "token", "content": message_chunk.content, "node": metadata.get("langgraph_node")}
-                        yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-                elif chunk_type == "updates":
-                    for node_name, state in chunk["data"].items():
-                        if node_name != current_node:
-                            current_node = node_name
-                            summary = {}
-                            if "todos" in state:
-                                summary["todos"] = [{"content": t.get("content"), "status": t.get("status")} for t in state["todos"]]
-                            data = {"type": "update", "node": node_name, "data": summary}
-                            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-            final_state = agent.get_state(config)
-            messages = final_state.values.get("messages", [])
-            if messages:
-                last_message = messages[-1]
-                data = {"type": "done", "message": last_message.content if hasattr(last_message, "content") else str(last_message)}
-                yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+            for event in stream_agent_response(agent, request.message, thread_id):
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
             logger.info(f"Stream completed for thread: {thread_id}")
 
@@ -281,12 +253,7 @@ async def analyze_company(request: AnalyzeRequest):
             store=_store,
         )
 
-        if request.dimensions:
-            dim_map = {"financial": "财务报表", "notes": "附注", "graph": "企业图谱", "management": "管理层讨论", "industry": "产业链"}
-            dim_names = [dim_map.get(d, d) for d in request.dimensions.split(",")]
-            analysis_request = f"请对上市公司 {request.company_code} 进行以下维度的分析：{', '.join(dim_names)}"
-        else:
-            analysis_request = f"请对上市公司 {request.company_code} 进行深度调研分析。请调用所有相关子智能体进行分析。"
+        analysis_request = build_analysis_request(request.company_code, request.dimensions)
 
         config = {"configurable": {"thread_id": thread_id}}
         result = agent.invoke(
@@ -295,8 +262,7 @@ async def analyze_company(request: AnalyzeRequest):
         )
 
         messages = result.get("messages", [])
-        last_message = messages[-1] if messages else None
-        report_content = last_message.content if (last_message and hasattr(last_message, "content")) else None
+        report_content = get_last_message_content(messages)
 
         logger.info(f"Analysis completed for {request.company_code}")
         return AnalyzeResponse(status="success", thread_id=thread_id, report=report_content)
@@ -321,50 +287,14 @@ async def analyze_stream(request: AnalyzeRequest):
                 store=_store,
             )
 
-            if request.dimensions:
-                dim_map = {"financial": "财务报表", "notes": "附注", "graph": "企业图谱", "management": "管理层讨论", "industry": "产业链"}
-                dim_names = [dim_map.get(d, d) for d in request.dimensions.split(",")]
-                analysis_request = f"请对上市公司 {request.company_code} 进行以下维度的分析：{', '.join(dim_names)}"
-            else:
-                analysis_request = f"请对上市公司 {request.company_code} 进行深度调研分析。请调用所有相关子智能体进行分析。"
-
-            config = {"configurable": {"thread_id": thread_id}}
-
             # Send initial status
             data = {"type": "status", "message": f"开始分析 {request.company_code}..."}
             yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
 
-            current_node = None
-            for chunk in agent.stream(
-                {"messages": [{"role": "user", "content": analysis_request}]},
-                config=config,
-                stream_mode=["messages", "updates"],
-                version="v2",
-            ):
-                chunk_type = chunk.get("type")
+            analysis_request = build_analysis_request(request.company_code, request.dimensions)
 
-                if chunk_type == "messages":
-                    message_chunk, metadata = chunk["data"]
-                    if hasattr(message_chunk, "content") and message_chunk.content:
-                        data = {"type": "token", "content": message_chunk.content, "node": metadata.get("langgraph_node")}
-                        yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-                elif chunk_type == "updates":
-                    for node_name, state in chunk["data"].items():
-                        if node_name != current_node:
-                            current_node = node_name
-                            summary = {}
-                            if "todos" in state:
-                                summary["todos_count"] = len(state["todos"])
-                            data = {"type": "update", "node": node_name, "data": summary}
-                            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-            final_state = agent.get_state(config)
-            messages = final_state.values.get("messages", [])
-            if messages:
-                last_message = messages[-1]
-                data = {"type": "done", "message": last_message.content if hasattr(last_message, "content") else str(last_message)}
-                yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+            for event in stream_agent_response(agent, analysis_request, thread_id):
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
             logger.info(f"Stream analysis completed for {request.company_code}")
 

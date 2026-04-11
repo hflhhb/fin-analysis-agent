@@ -16,13 +16,21 @@ from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import SecretStr
 
 from src.config import get_settings
+from src.utils.model import get_model
 
 # Setup logger
 logger = logging.getLogger(__name__)
 
+# Cache for skills validation to avoid repeated file I/O
+_skills_validation_cache: Optional[List[str]] = None
+
 
 def _validate_skills_directory(skills_dirs: List[str]) -> List[str]:
-    """Validate and filter skills directories."""
+    """Validate and filter skills directories (cached)."""
+    global _skills_validation_cache
+    if _skills_validation_cache is not None:
+        return _skills_validation_cache
+
     valid_dirs = []
     for skills_dir in skills_dirs:
         path = Path(skills_dir)
@@ -49,7 +57,8 @@ def _validate_skills_directory(skills_dirs: List[str]) -> List[str]:
         else:
             logger.warning(f"Skills directory not found: {skills_dir}")
 
-    return valid_dirs if valid_dirs else []
+    _skills_validation_cache = valid_dirs if valid_dirs else []
+    return _skills_validation_cache
 
 
 def create_universal_agent(
@@ -89,11 +98,7 @@ def create_universal_agent(
 
     # Initialize LLM with Zhipu GLM-5 (OpenAI compatible)
     try:
-        model = ChatOpenAI(
-            model=settings.zhipu_model,
-            api_key=SecretStr(settings.zhipu_api_key),
-            base_url=settings.zhipu_api_base,
-        )
+        model = get_model()
         logger.info("LLM model initialized successfully")
     except Exception as e:
         logger.error(f"Failed to initialize LLM model: {e}")
@@ -128,6 +133,7 @@ def create_universal_agent(
         user_context += f", 用户名: {user_name}"
 
     system_prompt = f"""你是一个专业的智能助手，可以帮助用户完成各种任务，特别是上市公司深度调研分析。
+
 
 ## 用户信息
 {user_context}
@@ -207,6 +213,7 @@ def create_universal_agent(
         logger.info("Agent created successfully")
         return agent
 
+
     except Exception as e:
         logger.error(f"Failed to create agent: {e}")
         raise
@@ -242,6 +249,20 @@ def get_thread_id(user_id: str, session_id: Optional[str] = None) -> str:
 # Streaming Support
 # ============================================================
 
+def _sanitize_text(text: str) -> str:
+    """Sanitize text to handle surrogate characters and other encoding issues."""
+    if not text:
+        return text
+    if not isinstance(text, str):
+        text = str(text)
+    try:
+        # Encode with surrogatepass to handle invalid surrogates, then decode
+        return text.encode('utf-8', errors='surrogatepass').decode('utf-8', errors='replace')
+    except Exception:
+        # Fallback: replace problematic characters
+        return text.encode('utf-8', errors='replace').decode('utf-8')
+
+
 def stream_agent_response(
     agent,
     message: str,
@@ -253,6 +274,9 @@ def stream_agent_response(
     """
     if stream_mode is None:
         stream_mode = ["messages", "updates"]
+
+    # Sanitize input message to prevent encoding issues
+    message = _sanitize_text(message)
 
     logger.info(f"Starting stream for thread: {thread_id}")
     config = {"configurable": {"thread_id": thread_id}}
@@ -275,7 +299,7 @@ def stream_agent_response(
                     if hasattr(message_chunk, "content") and message_chunk.content:
                         yield {
                             "type": "token",
-                            "content": message_chunk.content,
+                            "content": _sanitize_text(message_chunk.content),
                             "node": metadata.get("langgraph_node", "unknown"),
                         }
 
@@ -297,9 +321,10 @@ def stream_agent_response(
         if messages:
             last_message = messages[-1]
             logger.info("Stream completed successfully")
+            content = last_message.content if hasattr(last_message, "content") else str(last_message)
             yield {
                 "type": "done",
-                "message": last_message.content if hasattr(last_message, "content") else str(last_message),
+                "message": _sanitize_text(content),
             }
 
     except Exception as e:
@@ -313,6 +338,9 @@ def stream_agent_tokens(
     thread_id: str,
 ) -> Generator[str, None, None]:
     """Stream only LLM tokens."""
+    # Sanitize input message
+    message = _sanitize_text(message)
+
     logger.info(f"Starting token stream for thread: {thread_id}")
     config = {"configurable": {"thread_id": thread_id}}
 
@@ -328,7 +356,7 @@ def stream_agent_tokens(
                 if isinstance(data, tuple) and len(data) >= 2:
                     message_chunk, metadata = data[0], data[1]
                     if hasattr(message_chunk, "content") and message_chunk.content:
-                        yield message_chunk.content
+                        yield _sanitize_text(message_chunk.content)
 
     except Exception as e:
         logger.error(f"Token stream error: {e}")

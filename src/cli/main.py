@@ -14,6 +14,7 @@ from langgraph.store.memory import InMemoryStore
 from src.config import get_settings
 from src.agent import create_universal_agent, get_thread_id
 from src.utils import setup_logging
+from src.utils.constants import NODE_DISPLAY_MAP, build_analysis_request
 
 # Setup logging
 setup_logging(level="INFO")
@@ -55,6 +56,7 @@ def print_help():
             "[bold]可用命令:[/bold]\n"
             "  skills             - 查看可用技能\n"
             "  subagents          - 查看可用子智能体\n"
+            "  clear              - 清除会话历史，开始新对话\n"
             "  help               - 显示帮助\n"
             "  quit / exit        - 退出程序\n\n"
             "[bold]示例问题:[/bold]\n"
@@ -85,11 +87,26 @@ def print_subagents():
 
 def stream_and_display(agent, message: str, thread_id: str):
     """Stream agent response with real-time display."""
+    from src.agent.main_agent import _sanitize_text
+
     logger.info(f"Starting stream for thread: {thread_id}")
     config = {"configurable": {"thread_id": thread_id}}
 
+    # Sanitize input message to prevent encoding issues
+    message = _sanitize_text(message)
+
     current_node = None
     full_response = ""
+
+    def safe_print(text: str):
+        """Safely print text, handling surrogate characters."""
+        try:
+            # Encode with surrogatepass to handle invalid surrogates, then decode
+            safe_text = text.encode('utf-8', errors='surrogatepass').decode('utf-8', errors='replace')
+            print(safe_text, end="", flush=True)
+        except Exception:
+            # Fallback: replace problematic characters
+            print(text.encode('utf-8', errors='replace').decode('utf-8'), end="", flush=True)
 
     try:
         for chunk in agent.stream(
@@ -108,12 +125,12 @@ def stream_and_display(agent, message: str, thread_id: str):
                     message_chunk, metadata = data[0], data[1]
                     if hasattr(message_chunk, "content") and message_chunk.content:
                         content = message_chunk.content
-                        print(content, end="", flush=True)
+                        safe_print(content)
                         full_response += content
                 elif hasattr(data, "content"):
                     # Data might be the message directly
                     content = data.content
-                    print(content, end="", flush=True)
+                    safe_print(content)
                     full_response += content
 
             elif chunk_type == "updates":
@@ -123,15 +140,7 @@ def stream_and_display(agent, message: str, thread_id: str):
                     for node_name, state in data.items():
                         if node_name and node_name != current_node:
                             current_node = node_name
-                            node_display = {
-                                "agent": "主智能体",
-                                "tools": "工具执行",
-                                "financial-statement": "财务报表分析",
-                                "notes-analysis": "附注分析",
-                                "knowledge-graph": "图谱分析",
-                                "management-discussion": "管理层讨论分析",
-                                "industry-chain": "产业链分析",
-                            }.get(node_name, node_name)
+                            node_display = NODE_DISPLAY_MAP.get(node_name, node_name)
                             console.print()  # New line
                             console.print(f"[dim]► [{node_display}][/dim]", style="dim")
                 elif data is not None:
@@ -145,13 +154,19 @@ def stream_and_display(agent, message: str, thread_id: str):
             last_message = messages[-1]
             # If we haven't displayed anything yet, show final message
             if not full_response and hasattr(last_message, "content"):
-                console.print(Panel(last_message.content, border_style="blue"))
+                content = last_message.content
+                safe_content = _sanitize_text(content)
+                console.print(Panel(safe_content, border_style="blue"))
 
         logger.info("Stream completed successfully")
 
     except KeyboardInterrupt:
         console.print("\n[yellow]已中断[/yellow]")
         logger.info("Stream interrupted by user")
+    except UnicodeEncodeError as e:
+        console.print(f"\n[red]编码错误: 对话历史包含无效字符[/red]")
+        console.print("[yellow]请输入 'clear' 清除会话历史后重试[/yellow]")
+        logger.error(f"UnicodeEncodeError: {e}")
     except Exception as e:
         console.print(f"\n[red]错误: {e}[/red]")
         logger.exception(f"Stream error: {e}")
@@ -175,7 +190,12 @@ def interactive(
     # Create shared checkpointer and store
     checkpointer = InMemorySaver()
     store = InMemoryStore()
-    thread_id = get_thread_id(user_id)
+
+    # Session counter for generating unique thread IDs when clearing
+    session_counter = 0
+
+    def get_current_thread_id():
+        return f"{user_id}-session-{session_counter}"
 
     logger.info(f"Starting interactive session for user: {user_id}")
 
@@ -209,6 +229,12 @@ def interactive(
                 print_help()
                 continue
 
+            if user_input.lower() == "clear":
+                session_counter += 1
+                console.print("[green]会话已清除，开始新对话[/green]")
+                logger.info(f"Session cleared, new thread_id: {get_current_thread_id()}")
+                continue
+
             if user_input.lower() == "skills":
                 from pathlib import Path
                 skills_dir = Path("./skills")
@@ -231,7 +257,7 @@ def interactive(
 
             # Process with streaming
             console.print(f"\n[bold blue]Assistant[/bold blue]")
-            stream_and_display(agent, user_input, thread_id)
+            stream_and_display(agent, user_input, get_current_thread_id())
 
         except KeyboardInterrupt:
             console.print("\n[yellow]已中断，输入 'quit' 退出[/yellow]")
@@ -266,18 +292,7 @@ def analyze(
     )
 
     # Build analysis request
-    if dimensions:
-        dim_map = {
-            "financial": "财务报表",
-            "notes": "附注",
-            "graph": "企业图谱",
-            "management": "管理层讨论",
-            "industry": "产业链",
-        }
-        dim_names = [dim_map.get(d, d) for d in dimensions.split(",")]
-        request = f"请对上市公司 {company_code} 进行以下维度的分析：{', '.join(dim_names)}"
-    else:
-        request = f"请对上市公司 {company_code} 进行深度调研分析。请调用所有相关子智能体进行分析。"
+    request = build_analysis_request(company_code, dimensions)
 
     # Stream response
     console.print(f"\n[bold blue]Assistant[/bold blue]")
